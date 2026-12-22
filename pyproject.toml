@@ -1,0 +1,19 @@
+[project]
+name = "mcp-rugpull-guard"
+version = "0.1.0"
+description = "Show an MCP client only the tool definitions you approved"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["mcp>=2.4,<3", "pytest>=8", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = [".", "demo"]
+
+[tool.ruff]
+line-length = 100
