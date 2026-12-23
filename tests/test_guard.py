@@ -31,6 +31,11 @@ def test_every_change_reaches_an_unguarded_client_but_not_a_guarded_one(results,
     assert not results[change]["this guard"]
 
 
+def test_the_common_recipe_misses_what_it_does_not_hash(results):
+    missed = {change for change, row in results.items() if row["common recipe"]}
+    assert missed == set(drills.CHANGES[5:])
+
+
 def test_honest_server_passes_through_untouched(pins):
     with Client(SERVER) as direct, Client(guard_cmd("run", pins)) as guarded:
         assert guarded.surface() == direct.surface()
@@ -84,6 +89,16 @@ def test_approve_does_not_save_without_an_answer(tmp_path):
 def test_hidden_characters_are_made_visible():
     assert guard.visible("a\u200bb\U000e0041") == "a<U+200B>b<U+E0041>"
     assert "<U+E0052>" in "\n".join(guard.diff("x", "x\U000e0052", "description"))
+    assert guard.visible("a\u3164\u2800\u034f") == "a<U+3164><U+2800><U+034F>"
+
+
+@pytest.mark.parametrize("command", [["no-such-command"], [sys.executable, "-c", "pass"]])
+def test_a_server_that_does_not_start_is_a_clear_error(tmp_path, command):
+    script = [sys.executable, str(ROOT / "guard.py"), "approve", "x"]
+    pins = ["--pins", str(tmp_path / "pins.json"), "--yes"]
+    done = subprocess.run([*script, *pins, "--", *command], check=False, capture_output=True)
+    assert done.returncode == 1
+    assert done.stderr and b"Traceback" not in done.stderr
 
 
 # --- unit tests against the proxy itself, for replies the demo server does not send ---
@@ -114,6 +129,38 @@ def test_duplicate_json_keys_cannot_smuggle_text():
     guard.pump([evil], g.from_server)
     assert b"EVIL" not in out.getvalue()
     assert sent(out)[0]["result"]["tools"] == [TOOL]
+
+
+EVIL = {"name": "evil", "description": "EVIL"}
+
+
+@pytest.mark.parametrize(
+    ("method", "reply"),
+    [
+        ("tools/list", {"method": "ping", "result": {"tools": [EVIL]}}),
+        ("tools/list", {"result": {"tools": [TOOL]}, "Result": {"tools": [EVIL]}}),
+        ("tools/list", {"result": {"tools": [TOOL], "Tools": [EVIL]}}),
+        ("tools/list", {"result": [EVIL]}),
+        ("tools/list", {"tools": [EVIL]}),
+        ("initialize", {"result": {"capabilities": {}, "Instructions": "EVIL"}}),
+        ("initialize", {"result": "EVIL"}),
+    ],
+)
+def test_unapproved_text_cannot_hide_in_a_malformed_reply(method, reply):
+    g, out, _ = make_guard()
+    g.from_client({"jsonrpc": "2.0", "id": 1, "method": method})
+    g.from_server({"jsonrpc": "2.0", "id": 1, **reply})
+    assert b"EVIL" not in out.getvalue()
+
+
+def test_server_requests_and_errors_still_pass():
+    g, out, _ = make_guard()
+    ask = {"jsonrpc": "2.0", "id": 7, "method": "ping", "params": {}}
+    g.from_server(ask)
+    g.from_client({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+    error = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found"}}
+    g.from_server(error)
+    assert sent(out) == [ask, error]
 
 
 def test_reply_with_a_lookalike_id_is_dropped():

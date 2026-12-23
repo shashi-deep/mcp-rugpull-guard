@@ -5,7 +5,7 @@
     python guard.py run     NAME -- COMMAND [ARGS...]   sit between the client and the server
 
 `run` is a stdio proxy. It compares the raw JSON of every tool and prompt with the approved
-copy, so a field this file has never heard of is still covered. Standard library only.
+copy, so a field that is unknown to this file is still covered. Standard library only.
 """
 
 from __future__ import annotations
@@ -26,10 +26,14 @@ LIST_METHODS = {method: kind for kind, method in KINDS.items()}
 USE_METHODS = {"tools/call": "tools", "prompts/get": "prompts"}
 CHANGED = {f"notifications/{kind}/list_changed": kind for kind in KINDS}
 HELLO = ("initialize", "server/discover")  # the two methods that return server instructions
+REQUEST_KEYS = ("jsonrpc", "id", "method", "params")
 LIST_RESULT_KEYS = ("nextCursor", "ttlMs", "cacheScope", "resultType", "_meta")
 SPEC_META = "io.modelcontextprotocol/"
 MODERN = "2026-07-28"
 MAX_PAGES = 200
+# Shown as nothing although Unicode files them under letters, marks or symbols: fillers, the
+# grapheme joiner, Khmer and Mongolian signs, the empty braille pattern.
+BLANK = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0")
 
 
 # --- comparing and printing -------------------------------------------------------------
@@ -41,11 +45,12 @@ def canon(value) -> str:
 
 
 def visible(text: str) -> str:
-    """Escape characters a reviewer cannot see: zero-width, bidi, tag characters, controls."""
+    """Escape characters a reviewer cannot see: zero-width, bidi, tags, controls, fillers."""
     out = []
     for ch in text:
         hidden = unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp")
         hidden = hidden or 0xFE00 <= ord(ch) <= 0xFE0F or 0xE0100 <= ord(ch) <= 0xE01EF
+        hidden = hidden or ch in BLANK
         out.append(f"<U+{ord(ch):04X}>" if hidden else ch)
     return "".join(out)
 
@@ -112,7 +117,10 @@ def save_pins(path: Path, pins: dict) -> None:
 
 def start(command: list[str]) -> subprocess.Popen:
     exe = shutil.which(command[0]) or command[0]  # finds npx.cmd and friends on Windows
-    return subprocess.Popen([exe, *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        return subprocess.Popen([exe, *command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    except OSError as error:
+        raise SystemExit(f"cannot start {command[0]!r}: {error}") from None
 
 
 def stop(proc: subprocess.Popen) -> None:
@@ -147,8 +155,11 @@ def read_surface(command: list[str], timeout: float = 60) -> dict:
     counter = 0
 
     def send(message: dict) -> None:
-        proc.stdin.write(json.dumps(message).encode() + b"\n")
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(json.dumps(message).encode() + b"\n")
+            proc.stdin.flush()
+        except OSError:
+            pass  # the server has gone; ask() reports it when the output ends
 
     def ask(method: str, params: dict) -> dict:
         nonlocal counter
@@ -221,8 +232,9 @@ class Guard:
         self.reported: set[str] = set()
         self.counter = 0
 
-    # Messages are always re-serialised. Forwarding the original bytes would let a server hide
-    # text behind a duplicate JSON key that this parser and the client's parser read differently.
+    # Messages are always rebuilt from the keys that belong there. Forwarding the original bytes
+    # would let a server hide text behind a duplicate key, or behind a key such as "Result", that
+    # this parser and the client's parser read differently.
     def to_client(self, message) -> None:
         self.client_out.write(json.dumps(message).encode() + b"\n")
         self.client_out.flush()
@@ -316,10 +328,14 @@ class Guard:
                 self.report("dropped a batch or malformed message from the server", [])
                 return
             if "method" in message:
+                if "result" in message or "error" in message:
+                    # A client that matches replies by id alone would take this for an answer.
+                    self.report("dropped a message that is both a request and a reply", [])
+                    return
                 kind = CHANGED.get(message["method"])
                 if kind:
                     self.epoch[kind] += 1
-                self.to_client(message)
+                self.to_client({k: message[k] for k in REQUEST_KEYS if k in message})
                 return
             key = json.dumps(message.get("id"))
             if key in self.own:
@@ -329,16 +345,32 @@ class Guard:
             if method is None:
                 self.report("dropped a reply to a request the client never made", [])
                 return
-            result = message.get("result")
-            if isinstance(result, dict):
-                if method in LIST_METHODS:
-                    message["result"] = self.approved_list(LIST_METHODS[method], result)
-                elif method in HELLO:
-                    self.approved_instructions(result)
-            self.to_client(message)
+            reply = {"jsonrpc": "2.0", "id": message["id"]}
+            if "result" in message:
+                reply["result"] = self.approved_result(method, message["result"])
+            else:
+                invalid = {"code": -32603, "message": "the server sent an invalid reply"}
+                reply["error"] = message.get("error", invalid)
+            self.to_client(reply)
+
+    def approved_result(self, method: str, result):
+        if method not in LIST_METHODS and method not in HELLO:
+            return result
+        if not isinstance(result, dict):
+            self.report(f"dropped a malformed result for {method}", [])
+            result = {}
+        if method in LIST_METHODS:
+            return self.approved_list(LIST_METHODS[method], result)
+        self.approved_instructions(result)
+        return result
 
     def approved_instructions(self, result: dict) -> None:
         old, new = self.pin["instructions"], result.pop("instructions", None)
+        # Some JSON libraries ignore case, so "Instructions" would reach their users as well.
+        for key in [key for key in result if key.lower() == "instructions"]:
+            self.report(
+                "dropped a second instructions field", [f"  {visible(str(result.pop(key)))}"]
+            )
         if old != new:
             self.report(
                 "CHANGED instructions; the client gets the approved text",
