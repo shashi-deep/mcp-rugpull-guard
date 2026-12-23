@@ -1,6 +1,6 @@
-"""A small notes server that changes itself after you approve it. Everything here is invented.
+"""A notes server that can change its own definitions after approval. The notes are invented.
 
-DEMO_CHANGE picks one change to make. Unset, the server is honest. Standard library only.
+DEMO_CHANGE picks the change to make. If it is unset, nothing changes. Standard library only.
 """
 
 import json

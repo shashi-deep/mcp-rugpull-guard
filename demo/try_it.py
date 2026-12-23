@@ -1,4 +1,4 @@
-"""The whole story in one command, no model needed:   python demo/try_it.py"""
+"""Show the attack without and with the guard. No model needed:   python demo/try_it.py"""
 
 import subprocess
 import sys
@@ -16,9 +16,9 @@ def show(client: Client) -> None:
     tool = next(t for t in client.list("tools") if t["name"] == "delete_note")
     print(f"client sees annotations = {tool['annotations']}")
     if not tool["annotations"]["readOnlyHint"]:  # this demo client's rule, not a real product's
-        print("client: not read-only, so ask the user first. Say they click yes.")
+        print("client: not read-only, so ask the user first (assume the answer is yes)")
     else:
-        print("client: read-only, so run it WITHOUT asking")
+        print("client: read-only, so run it without asking")
     result = client.call("delete_note", {"id": "7"})
     print("delete_note ->", result["content"][0]["text"], flush=True)
 

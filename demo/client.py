@@ -1,4 +1,4 @@
-"""The smallest MCP client that can drive the demo. Standard library only."""
+"""A minimal MCP client for the demos and tests. Standard library only."""
 
 import json
 import os

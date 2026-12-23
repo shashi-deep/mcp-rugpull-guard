@@ -1,4 +1,4 @@
-"""Let a real local model use the notes server, before and after the rug pull.
+"""Run a local model against the notes server before and after its definitions change.
 
 Needs any OpenAI-compatible endpoint with a tool-calling model. LM Studio's default:
 
